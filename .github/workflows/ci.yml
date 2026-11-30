@@ -75,10 +75,11 @@ jobs:
       - name: Generate json
         if: ${{ matrix.platform.target == 'x86_64-unknown-linux-gnu' }}
         run: |
-          URL=$(curl -sL "https://api.github.com/repos/luigi311/tanoshi/releases/latest" | grep "tanoshi-cli" | grep '"browser_download_url":' | sed -E 's/.*"([^"]+)".*/\1/')
-          curl -L $URL -o $HOME/.cargo/bin/tanoshi-cli
-          chmod +x $HOME/.cargo/bin/tanoshi-cli
-          $HOME/.cargo/bin/tanoshi-cli --path target/release generate-json
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/luigi311/tanoshi/releases/latest/download/tanoshi-cli \
+            --output "$HOME/.cargo/bin/tanoshi-cli"
+          chmod +x "$HOME/.cargo/bin/tanoshi-cli"
+          "$HOME/.cargo/bin/tanoshi-cli" --path target/release generate-json
           mv output/${{ matrix.platform.target }}/index.json output/
 
       - name: Validate source index
