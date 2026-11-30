@@ -198,6 +198,17 @@ additional browser request. FlareSolverr versions that synthesize upstream statu
 200 cannot reliably expose an ordinary upstream 429; this library cannot infer a
 missing status or `Retry-After` value from arbitrary browser-rendered content.
 
+## Image retries
+
+Direct image requests retry HTTP 500, 502, 503 and 504 up to three times per
+fetch, with delays of 0.5, 1 and 2 seconds. The allowance is shared across
+wrapper hops and is separate from the single HTTP 429 retry. A supplied
+`Retry-After` can lengthen the delay. Every retry uses the existing pacing and
+operation deadline; a delay that cannot fit returns the original HTTP error
+with the deadline failure. Other HTTP errors and invalid image content are
+returned immediately. Retry warnings include the image URL, HTTP status and
+attempt; final errors retain the URL, status and cause chain for the host.
+
 ## Image wrappers
 
 Both clients' `fetch_bytes` methods reject HTML/XHTML instead of selecting an
