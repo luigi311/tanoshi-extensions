@@ -12,7 +12,6 @@ use networking::{
 use query::{FILTER_LIST, PREFERENCES};
 use std::sync::Mutex;
 use tanoshi_lib::prelude::{ChapterInfo, Extension, Input, Lang, MangaInfo, SourceInfo};
-use urlencoding::encode;
 
 const ID: i64 = 6;
 const NAME: &str = "nhentai";
@@ -64,16 +63,15 @@ impl Extension for NHentai {
 
     fn get_popular_manga(&self, page: i64) -> Result<Vec<MangaInfo>> {
         log::debug!("{NAME}: get_popular_manga page={page}");
-        let request = self.query_parts(None, None)?;
-        let q = encode(&request.text);
-        self.get_manga_list(&format!("{URL}/search/?q={q}&sort=popular&page={page}"))
+        let mut request = self.query_parts(None, None)?;
+        request.sort = Some("popular");
+        self.get_manga_list(&request.url(page))
     }
 
     fn get_latest_manga(&self, page: i64) -> Result<Vec<MangaInfo>> {
         log::debug!("{NAME}: get_latest_manga page={page}");
         let request = self.query_parts(None, None)?;
-        let q = encode(&request.text);
-        self.get_manga_list(&format!("{URL}/search/?q={q}&page={page}"))
+        self.get_manga_list(&request.url(page))
     }
 
     fn search_manga(
@@ -89,7 +87,7 @@ impl Extension for NHentai {
 
     fn get_manga_detail(&self, path: String) -> Result<MangaInfo> {
         log::debug!("{NAME}: get_manga_detail path={path}");
-        Ok(self.fetch_gallery(&path)?.into_manga(path))
+        self.fetch_manga_detail(path)
     }
 
     fn get_chapters(&self, path: String) -> Result<Vec<ChapterInfo>> {

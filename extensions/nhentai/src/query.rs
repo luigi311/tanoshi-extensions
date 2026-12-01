@@ -79,13 +79,35 @@ fn nh_field_key(ui_label: &str) -> Option<&'static str> {
 }
 
 pub(super) struct SearchQuery {
-    pub(super) text: String,
-    sort: Option<String>,
+    text: String,
+    pub(super) sort: Option<&'static str>,
 }
 
-fn norm_value(v: &str) -> String {
-    // NH prefers underscores for multi-word tokens
-    v.trim().replace(' ', "_")
+impl SearchQuery {
+    pub(super) fn url(&self, page: i64) -> String {
+        if self.text.is_empty() && matches!(self.sort, None | Some("date")) {
+            return format!("{URL}/api/v2/galleries?page={page}");
+        }
+        let text = if self.text.is_empty() {
+            // The search endpoint accepts an empty quoted term for unfiltered sorts.
+            r#""""#
+        } else {
+            &self.text
+        };
+        let query = encode(text);
+        let sort = self.sort.unwrap_or("date");
+        format!("{URL}/api/v2/search?query={query}&sort={sort}&page={page}")
+    }
+}
+
+fn filter_value(value: &str) -> String {
+    let value = value.trim();
+    if value.contains(char::is_whitespace) || value.contains(['"', '\\']) {
+        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+        format!(r#""{escaped}""#)
+    } else {
+        value.to_owned()
+    }
 }
 
 impl NHentai {
@@ -104,13 +126,9 @@ impl NHentai {
         let mut request = self.query_parts(query.as_deref(), filters)?;
         // Text-only searches sort by popularity; filtered searches use their selected sort.
         if text_only {
-            request.sort = Some("popular".to_string());
+            request.sort = Some("popular");
         }
-        let q = encode(&request.text);
-        Ok(match request.sort {
-            Some(sort) => format!("{URL}/search/?q={q}&sort={sort}&page={page}"),
-            None => format!("{URL}/search/?q={q}&page={page}"),
-        })
+        Ok(request.url(page))
     }
 
     pub(super) fn query_parts(
@@ -123,7 +141,7 @@ impl NHentai {
             .map(str::to_string)
             .into_iter()
             .collect();
-        let mut sort: Option<String> = None;
+        let mut sort = None;
 
         // preferences: language + global blacklist
         for pref in self.preferences.iter() {
@@ -139,7 +157,7 @@ impl NHentai {
                 } = pref
             {
                 for tag in state.split(',') {
-                    let t = norm_value(tag);
+                    let t = filter_value(tag);
                     if !t.is_empty() {
                         query.push(format!("-tag:{t}"));
                     }
@@ -174,7 +192,7 @@ impl NHentai {
                                 continue;
                             }
                             let neg = raw.starts_with('-');
-                            let term = norm_value(raw.trim_start_matches('-'));
+                            let term = filter_value(raw.trim_start_matches('-'));
                             if term.is_empty() {
                                 continue;
                             }
@@ -193,7 +211,7 @@ impl NHentai {
                         let Some(key) = nh_field_key(&name) else {
                             continue;
                         };
-                        let term = norm_value(&state);
+                        let term = filter_value(&state);
                         if !term.is_empty() {
                             query.push(format!("{key}:{term}"));
                         }
@@ -213,24 +231,22 @@ impl NHentai {
                                 "invalid Sort: selection index {index} is not a string choice"
                             ));
                         };
-                        if !matches!(
-                            value.as_str(),
-                            "Popular" | "Popular Week" | "Popular Today" | "Recent"
-                        ) {
-                            return Err(anyhow!("invalid Sort: unknown choice"));
-                        }
-                        sort = Some(value.replace(' ', "-").to_lowercase());
+                        sort = Some(match value.as_str() {
+                            "Popular" => "popular",
+                            "Popular Week" => "popular-week",
+                            "Popular Today" => "popular-today",
+                            "Recent" => "date",
+                            _ => return Err(anyhow!("invalid Sort: unknown choice")),
+                        });
                     }
                     _ => {}
                 }
             }
         }
 
-        let q = if query.is_empty() {
-            r#""""#.to_string()
-        } else {
-            query.join(" ")
-        };
-        Ok(SearchQuery { text: q, sort })
+        Ok(SearchQuery {
+            text: query.join(" "),
+            sort,
+        })
     }
 }
