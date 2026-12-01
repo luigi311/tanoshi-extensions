@@ -18,8 +18,15 @@ pub(super) struct GalleryCache {
     entries: VecDeque<CachedGallery>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CdnKind {
+    Image,
+    Thumbnail,
+}
+
 struct CachedCdnConfig {
-    image_server: Url,
+    image_server: Option<Url>,
+    thumb_server: Option<Url>,
     fetched_at: Instant,
 }
 
@@ -29,19 +36,28 @@ pub(super) struct CdnConfigCache {
 }
 
 impl CdnConfigCache {
-    pub(super) fn get(&mut self, now: Instant) -> Option<Url> {
+    pub(super) fn get(&mut self, kind: CdnKind, now: Instant) -> Option<Url> {
         let entry = self.entry.as_ref()?;
         if now.saturating_duration_since(entry.fetched_at) > CDN_CONFIG_CACHE_TTL {
             self.entry = None;
             return None;
         }
 
-        Some(entry.image_server.clone())
+        match kind {
+            CdnKind::Image => entry.image_server.clone(),
+            CdnKind::Thumbnail => entry.thumb_server.clone(),
+        }
     }
 
-    pub(super) fn insert(&mut self, image_server: Url, now: Instant) {
+    pub(super) fn insert(
+        &mut self,
+        image_server: Option<Url>,
+        thumb_server: Option<Url>,
+        now: Instant,
+    ) {
         self.entry = Some(CachedCdnConfig {
             image_server,
+            thumb_server,
             fetched_at: now,
         });
     }

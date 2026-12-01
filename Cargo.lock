@@ -875,16 +875,15 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nhentai"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
- "chrono",
  "extension-utils",
  "lazy_static",
  "log",
  "networking",
- "scraper",
  "serde",
+ "serde_json",
  "tanoshi-lib",
  "url",
  "urlencoding",

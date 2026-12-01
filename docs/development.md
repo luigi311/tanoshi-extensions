@@ -79,7 +79,7 @@ runtime AVIF recognition does not imply an AVIF decoding test exists.
 
 ## Solver configuration and diagnostics
 
-NHentai uses `FlareClient` for HTML/API requests and a separate direct client
+NHentai uses `FlareClient` for JSON API requests and a separate direct client
 for CDN images. The other active sources use direct clients. Setting a solver
 endpoint does not automatically route every extension through it.
 

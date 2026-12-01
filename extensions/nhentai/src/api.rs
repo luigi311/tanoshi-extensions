@@ -1,19 +1,65 @@
 use crate::{
     NAME, NHentai, URL,
+    cache::CdnKind,
     parse::{
-        Gallery, build_gallery_page_urls, gallery_id, parse_cdn_server, parse_gallery,
+        Gallery, build_gallery_page_urls, gallery_api_url, parse_cdn_server, parse_gallery,
         parse_manga_list,
     },
 };
 use anyhow::{Context, Result};
 use networking::parse_browser_json;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 use std::time::Instant;
 use tanoshi_lib::prelude::MangaInfo;
 use url::Url;
 
+#[derive(Deserialize)]
+pub(super) struct GalleryMetadataResponse {
+    pub(super) id: u64,
+    pub(super) title: GalleryTitle,
+    pub(super) cover: Option<GalleryCover>,
+    pub(super) num_pages: Option<u32>,
+    pub(super) upload_date: Option<i64>,
+    #[serde(default)]
+    pub(super) tags: Vec<GalleryTag>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GalleryTitle {
+    pub(super) pretty: Option<String>,
+    pub(super) english: Option<String>,
+    pub(super) japanese: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GalleryCover {
+    pub(super) path: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GalleryTag {
+    #[serde(rename = "type")]
+    pub(super) kind: String,
+    pub(super) name: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GalleryListResponse {
+    pub(super) result: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GalleryListItem {
+    pub(super) id: u64,
+    pub(super) english_title: String,
+    pub(super) japanese_title: Option<String>,
+    pub(super) thumbnail: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct GalleryApiResponse {
+    pub(super) id: u64,
     pub(super) media_id: String,
     pub(super) pages: Vec<GalleryApiPage>,
 }
@@ -24,15 +70,26 @@ pub(super) struct GalleryApiPage {
     pub(super) path: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct CdnConfigResponse {
-    pub(super) image_servers: Vec<String>,
+#[derive(Deserialize)]
+struct CdnConfigResponse {
+    #[serde(default)]
+    image_servers: Vec<String>,
+    #[serde(default)]
+    thumb_servers: Vec<String>,
 }
 
 impl NHentai {
+    fn fetch_json<T: DeserializeOwned>(&self, url: &str, resource: &str) -> Result<T> {
+        let body = self
+            .client
+            .fetch_text(url)
+            .with_context(|| format!("{resource} request failed: {url}"))?;
+        parse_browser_json(&body, resource)
+            .with_context(|| format!("{resource} response from {url}"))
+    }
+
     pub(super) fn fetch_gallery(&self, path: &str) -> Result<Gallery> {
-        let url = extension_utils::source_request_url(URL, path)?.to_string();
-        gallery_id(path)?;
+        let (id, url) = gallery_api_url(path)?;
         {
             let mut cache = self
                 .gallery_cache
@@ -44,13 +101,7 @@ impl NHentai {
             }
         }
 
-        let document = self
-            .client
-            .fetch_document(&url)
-            .with_context(|| format!("NHentai gallery request failed: {url}"))?;
-        // Both details and the synthetic chapter must refer to a real gallery.
-        // Reject unexpected responses before they can populate the shared cache.
-        let gallery = parse_gallery(&document, path)?;
+        let gallery = parse_gallery(self.fetch_json(&url, "NHentai gallery API")?, id)?;
         let mut cache = self
             .gallery_cache
             .lock()
@@ -59,59 +110,72 @@ impl NHentai {
         Ok(gallery)
     }
 
-    fn fetch_cdn_server(&self) -> Result<Url> {
+    fn fetch_cdn_server(&self, kind: CdnKind) -> Result<Url> {
         {
             let mut cache = self
                 .cdn_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(image_server) = cache.get(Instant::now()) {
+            if let Some(server) = cache.get(kind, Instant::now()) {
                 log::debug!("{NAME}: CDN config cache hit");
-                return Ok(image_server);
+                return Ok(server);
             }
         }
 
         let cdn_url = format!("{URL}/api/v2/cdn");
-        let cdn_res = self
-            .client
-            .fetch_text(&cdn_url)
-            .with_context(|| format!("NHentai CDN request failed: {cdn_url}"))?;
-        let cdn: CdnConfigResponse = parse_browser_json(&cdn_res, "NHentai CDN")
-            .with_context(|| format!("NHentai CDN response from {cdn_url}"))?;
-        let image_server = parse_cdn_server(cdn)
-            .with_context(|| format!("NHentai CDN response from {cdn_url}"))?;
+        let cdn: CdnConfigResponse = self.fetch_json(&cdn_url, "NHentai CDN API")?;
+        let image_server = parse_cdn_server(&cdn.image_servers).context("image CDN");
+        let thumb_server = parse_cdn_server(&cdn.thumb_servers).context("thumbnail CDN");
 
         let mut cache = self
             .cdn_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.insert(image_server.clone(), Instant::now());
-        Ok(image_server)
+        cache.insert(
+            image_server.as_ref().ok().cloned(),
+            thumb_server.as_ref().ok().cloned(),
+            Instant::now(),
+        );
+        match kind {
+            CdnKind::Image => image_server,
+            CdnKind::Thumbnail => thumb_server,
+        }
+        .with_context(|| format!("NHentai CDN response from {cdn_url}"))
+    }
+
+    fn fetch_thumb_server(&self) -> Option<Url> {
+        match self.fetch_cdn_server(CdnKind::Thumbnail) {
+            Ok(server) => Some(server),
+            Err(error) => {
+                log::warn!("Unable to load NHentai thumbnails: {error:#}");
+                None
+            }
+        }
+    }
+
+    pub(super) fn fetch_manga_detail(&self, path: String) -> Result<MangaInfo> {
+        let gallery = self.fetch_gallery(&path)?;
+        let thumb_server = gallery
+            .cover_path
+            .as_ref()
+            .and_then(|_| self.fetch_thumb_server());
+        Ok(gallery.into_manga(path, thumb_server.as_ref()))
     }
 
     pub(super) fn get_manga_list(&self, url: &str) -> Result<Vec<MangaInfo>> {
-        let response = self
-            .client
-            .fetch_document(url)
-            .with_context(|| format!("NHentai listing request failed: {url}"))?;
-        parse_manga_list(&response, url)
+        let response: GalleryListResponse = self.fetch_json(url, "NHentai listing API")?;
+        if response.result.is_empty() {
+            return Ok(Vec::new());
+        }
+        let thumb_server = self.fetch_thumb_server();
+        parse_manga_list(response, url, thumb_server.as_ref())
     }
 
     pub(super) fn fetch_pages(&self, path: String) -> Result<Vec<String>> {
         log::debug!("{NAME}: get_pages path={path}");
-        let mut request_url = extension_utils::source_request_url(URL, &path)?;
-        let gallery_id = gallery_id(&path)?;
-        request_url.set_path(&format!("/api/v2/galleries/{gallery_id}"));
-        let api_url = request_url.as_str();
-        let gallery_res = self
-            .client
-            .fetch_text(&api_url)
-            .with_context(|| format!("NHentai gallery API request failed: {api_url}"))?;
-        let gallery: GalleryApiResponse = parse_browser_json(&gallery_res, "NHentai gallery")
-            .with_context(|| format!("NHentai gallery API response from {api_url}"))?;
-
-        let image_server = self.fetch_cdn_server()?;
-
-        build_gallery_page_urls(gallery_id, &gallery, &image_server)
+        let (id, url) = gallery_api_url(&path)?;
+        let gallery = self.fetch_json(&url, "NHentai gallery API")?;
+        let image_server = self.fetch_cdn_server(CdnKind::Image)?;
+        build_gallery_page_urls(id, &gallery, &image_server)
     }
 }
