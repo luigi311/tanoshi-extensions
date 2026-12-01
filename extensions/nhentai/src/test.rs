@@ -1,5 +1,5 @@
 use super::api::{GalleryApiPage, GalleryApiResponse, GalleryListResponse};
-use super::cache::CdnKind;
+use super::cache::{CdnKind, CdnLookup};
 use super::parse::{build_gallery_page_urls, gallery_api_url, parse_gallery, parse_manga_list};
 use super::query::{PARODIES_FILTER, SORT_FILTER, TAG_FILTER};
 use super::*;
@@ -216,11 +216,57 @@ fn gallery_cache_keeps_validated_metadata_with_existing_expiry_and_lru_policy() 
     let image_server = url::Url::parse("https://cdn.example/").unwrap();
     cdn.insert(Some(image_server.clone()), Some(thumb_server.clone()), now);
     let expiry = now + Duration::from_secs(6 * 60 * 60);
-    assert_eq!(cdn.get(CdnKind::Image, expiry), Some(image_server));
-    assert_eq!(cdn.get(CdnKind::Thumbnail, expiry), Some(thumb_server));
-    assert!(
-        cdn.get(CdnKind::Image, expiry + Duration::from_nanos(1))
-            .is_none()
+    assert_eq!(
+        cdn.get(CdnKind::Image, expiry),
+        CdnLookup::Ready(image_server)
+    );
+    assert_eq!(
+        cdn.get(CdnKind::Thumbnail, expiry),
+        CdnLookup::Ready(thumb_server)
+    );
+    assert_eq!(
+        cdn.get(CdnKind::Image, expiry + Duration::from_nanos(1)),
+        CdnLookup::Unfetched
+    );
+}
+
+#[test]
+fn unavailable_thumbnail_server_retries_after_thirty_seconds() {
+    let now = Instant::now();
+    let retry_at = now + Duration::from_secs(30);
+    let image = url::Url::parse("https://images.example/").unwrap();
+    let thumbnail = url::Url::parse("https://thumbs.example/").unwrap();
+    let mut cache = CdnConfigCache::default();
+
+    assert_eq!(cache.get(CdnKind::Thumbnail, now), CdnLookup::Unfetched);
+    cache.insert(Some(image.clone()), None, now);
+    assert_eq!(
+        cache.get(CdnKind::Thumbnail, retry_at - Duration::from_nanos(1)),
+        CdnLookup::ThumbnailUnavailable
+    );
+    assert_eq!(
+        cache.get(CdnKind::Thumbnail, retry_at),
+        CdnLookup::Unfetched
+    );
+    assert_eq!(
+        cache.get(CdnKind::Image, retry_at),
+        CdnLookup::Ready(image.clone())
+    );
+
+    cache.defer_thumbnail_retry(retry_at);
+    assert_eq!(
+        cache.get(CdnKind::Thumbnail, retry_at),
+        CdnLookup::ThumbnailUnavailable
+    );
+    let recovered_at = retry_at + Duration::from_secs(30);
+    assert_eq!(
+        cache.get(CdnKind::Thumbnail, recovered_at),
+        CdnLookup::Unfetched
+    );
+    cache.insert(Some(image), Some(thumbnail.clone()), recovered_at);
+    assert_eq!(
+        cache.get(CdnKind::Thumbnail, recovered_at),
+        CdnLookup::Ready(thumbnail)
     );
 }
 

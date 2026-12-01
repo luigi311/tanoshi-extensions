@@ -58,6 +58,7 @@ a four-entry cache of validated gallery metadata with a 15-second lifetime.
 The first image and thumbnail CDN servers are validated individually and cached
 for six hours. Invalid image CDN configuration fails the page request. If the
 thumbnail CDN is unavailable, listings and detail can still return metadata.
+Failed thumbnail discovery is cached for 30 seconds before retrying.
 Gallery page numbers must be consecutive starting at 1 after sorting. This
 detects gaps and duplicates, but cannot detect missing trailing pages without
 an independent expected count.

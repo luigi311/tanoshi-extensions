@@ -1,6 +1,6 @@
 use crate::{
     NAME, NHentai, URL,
-    cache::CdnKind,
+    cache::{CdnKind, CdnLookup},
     parse::{
         Gallery, build_gallery_page_urls, gallery_api_url, parse_cdn_server, parse_gallery,
         parse_manga_list,
@@ -110,20 +110,33 @@ impl NHentai {
         Ok(gallery)
     }
 
-    fn fetch_cdn_server(&self, kind: CdnKind) -> Result<Url> {
+    fn fetch_cdn_server(&self, kind: CdnKind) -> Result<Option<Url>> {
         {
             let mut cache = self
                 .cdn_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(server) = cache.get(kind, Instant::now()) {
-                log::debug!("{NAME}: CDN config cache hit");
-                return Ok(server);
+            match cache.get(kind, Instant::now()) {
+                CdnLookup::Ready(server) => {
+                    log::debug!("{NAME}: CDN config cache hit");
+                    return Ok(Some(server));
+                }
+                CdnLookup::ThumbnailUnavailable => return Ok(None),
+                CdnLookup::Unfetched => {}
             }
         }
 
         let cdn_url = format!("{URL}/api/v2/cdn");
-        let cdn: CdnConfigResponse = self.fetch_json(&cdn_url, "NHentai CDN API")?;
+        let cdn: CdnConfigResponse =
+            self.fetch_json(&cdn_url, "NHentai CDN API")
+                .inspect_err(|_| {
+                    if matches!(kind, CdnKind::Thumbnail) {
+                        self.cdn_cache
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .defer_thumbnail_retry(Instant::now());
+                    }
+                })?;
         let image_server = parse_cdn_server(&cdn.image_servers).context("image CDN");
         let thumb_server = parse_cdn_server(&cdn.thumb_servers).context("thumbnail CDN");
 
@@ -140,12 +153,13 @@ impl NHentai {
             CdnKind::Image => image_server,
             CdnKind::Thumbnail => thumb_server,
         }
+        .map(Some)
         .with_context(|| format!("NHentai CDN response from {cdn_url}"))
     }
 
     fn fetch_thumb_server(&self) -> Option<Url> {
         match self.fetch_cdn_server(CdnKind::Thumbnail) {
-            Ok(server) => Some(server),
+            Ok(server) => server,
             Err(error) => {
                 log::warn!("Unable to load NHentai thumbnails: {error:#}");
                 None
@@ -175,7 +189,9 @@ impl NHentai {
         log::debug!("{NAME}: get_pages path={path}");
         let (id, url) = gallery_api_url(&path)?;
         let gallery = self.fetch_json(&url, "NHentai gallery API")?;
-        let image_server = self.fetch_cdn_server(CdnKind::Image)?;
+        let image_server = self
+            .fetch_cdn_server(CdnKind::Image)?
+            .context("NHentai image CDN is unavailable")?;
         build_gallery_page_urls(id, &gallery, &image_server)
     }
 }
